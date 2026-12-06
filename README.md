@@ -1,10 +1,10 @@
 # word4mac
 
-macOS Finder에서 `.docx` · `.xlsx` · `.pptx` 파일을 더블클릭하면 **Apple Silicon Mac의 UTM (Windows 11 ARM64)** 내 Microsoft Office(Word · Excel · PowerPoint)로 바로 열고, 저장(`Ctrl+S`) 시 macOS 원본 파일로 자동 동기화하는 통합 도구 및 구축 가이드입니다.
+macOS Finder에서 `.docx` · `.xlsx` · `.pptx` · `.hwp` · `.hwpx` 파일을 더블클릭하면 **Apple Silicon Mac의 UTM (Windows 11 ARM64)** 내 Microsoft Office(Word · Excel · PowerPoint) 및 **한컴오피스 2020(한글)**로 바로 열고, 저장(`Ctrl+S`) 시 macOS 원본 파일로 자동 동기화하는 통합 도구 및 구축 가이드입니다.
 
 ## 주요 기능
 
-- **네이티브 macOS 래퍼 앱 (`UTM Office.app`)**: Swift로 컴파일된 경량 Apple Silicon 앱으로 `.docx`, `.doc`, `.docm`, `.xlsx`, `.xls`, `.xlsm`, `.pptx`, `.ppt`, `.pptm` 기본 연결 앱으로 등록
+- **네이티브 macOS 래퍼 앱 (`UTM Office.app`)**: Swift로 컴파일된 경량 Apple Silicon 앱으로 `.docx`, `.doc`, `.docm`, `.xlsx`, `.xls`, `.xlsm`, `.pptx`, `.ppt`, `.pptm`, `.hwp`, `.hwpx` 기본 연결 앱으로 등록
 - **자동 VM 기동 및 포커스**: VM이 꺼져 있거나 일시정지 상태면 `utmctl`로 자동 시작 후 열기, 이미 Office가 실행 중이면 COM(`GetActiveObject`)으로 새 문서 창을 즉시 전면 활성화
 - **양방향 자동 동기화**: macOS 어느 폴더의 파일이든(공백·한글·한자 포함, APFS NFD → Windows NFC 자동 정규화) UTM VM으로 전달하고, Windows에서 `Ctrl+S` 저장 시 macOS 원본 파일에 원자적(`os.replace`) 덮어쓰기 동기화
 - **임시 잠금 파일(`~$*`) 자동 무시** 및 `--hide` 플래그 적용으로 백그라운드 UTM 창 깜빡임 방지

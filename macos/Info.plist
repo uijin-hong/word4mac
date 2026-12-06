@@ -66,6 +66,19 @@
                 <string>org.openxmlformats.presentationml.presentation.macroenabled</string>
             </array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Hancom HWP Document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>hwp</string>
+                <string>hwpx</string>
+            </array>
+        </dict>
     </array>
 </dict>
 </plist>

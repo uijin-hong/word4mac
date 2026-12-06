@@ -37,7 +37,7 @@ import AppKit
 import UniformTypeIdentifiers
 
 let appURL = URL(fileURLWithPath: "/Applications/UTM Office.app")
-let exts = ["docx", "doc", "docm", "xlsx", "xls", "xlsm", "pptx", "ppt", "pptm"]
+let exts = ["docx", "doc", "docm", "xlsx", "xls", "xlsm", "pptx", "ppt", "pptm", "hwp", "hwpx"]
 let group = DispatchGroup()
 
 for ext in exts {

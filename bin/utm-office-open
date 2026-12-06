@@ -16,20 +16,23 @@ from pathlib import Path
 CONFIG_PATH = Path.home() / ".config" / "word4mac" / "config.json"
 UTMCTL = "/Applications/UTM.app/Contents/MacOS/utmctl"
 OFFICE_ROOT = r"C:\Program Files\Microsoft Office\root\Office16"
+HANCOM_HWP = r"C:\Program Files (x86)\Hnc\Office 2020\HOffice110\Bin\Hwp.exe"
 LOG_FILE = Path.home() / "Library" / "Logs" / "word4mac.log"
 
 EXT_MAP = {
-    ".doc": ("WINWORD.EXE", "WINWORD"),
-    ".docx": ("WINWORD.EXE", "WINWORD"),
-    ".docm": ("WINWORD.EXE", "WINWORD"),
-    ".rtf": ("WINWORD.EXE", "WINWORD"),
-    ".xls": ("EXCEL.EXE", "EXCEL"),
-    ".xlsx": ("EXCEL.EXE", "EXCEL"),
-    ".xlsm": ("EXCEL.EXE", "EXCEL"),
-    ".xlsb": ("EXCEL.EXE", "EXCEL"),
-    ".ppt": ("POWERPNT.EXE", "POWERPNT"),
-    ".pptx": ("POWERPNT.EXE", "POWERPNT"),
-    ".pptm": ("POWERPNT.EXE", "POWERPNT"),
+    ".doc": (rf"{OFFICE_ROOT}\WINWORD.EXE", "WINWORD"),
+    ".docx": (rf"{OFFICE_ROOT}\WINWORD.EXE", "WINWORD"),
+    ".docm": (rf"{OFFICE_ROOT}\WINWORD.EXE", "WINWORD"),
+    ".rtf": (rf"{OFFICE_ROOT}\WINWORD.EXE", "WINWORD"),
+    ".xls": (rf"{OFFICE_ROOT}\EXCEL.EXE", "EXCEL"),
+    ".xlsx": (rf"{OFFICE_ROOT}\EXCEL.EXE", "EXCEL"),
+    ".xlsm": (rf"{OFFICE_ROOT}\EXCEL.EXE", "EXCEL"),
+    ".xlsb": (rf"{OFFICE_ROOT}\EXCEL.EXE", "EXCEL"),
+    ".ppt": (rf"{OFFICE_ROOT}\POWERPNT.EXE", "POWERPNT"),
+    ".pptx": (rf"{OFFICE_ROOT}\POWERPNT.EXE", "POWERPNT"),
+    ".pptm": (rf"{OFFICE_ROOT}\POWERPNT.EXE", "POWERPNT"),
+    ".hwp": (HANCOM_HWP, "Hwp"),
+    ".hwpx": (HANCOM_HWP, "Hwp"),
 }
 
 
@@ -197,7 +200,7 @@ def open_in_utm(vm_id: str, win_user: str, file_arg: str) -> None:
     if ext not in EXT_MAP:
         log(f"Unsupported extension: {ext}")
         return
-    exe_name, proc_name = EXT_MAP[ext]
+    exe_path, proc_name = EXT_MAP[ext]
     ensure_vm_ready(vm_id)
 
     short_hash = hashlib.sha256(str(local_path).encode("utf-8")).hexdigest()[:10]
@@ -209,23 +212,30 @@ def open_in_utm(vm_id: str, win_user: str, file_arg: str) -> None:
     push_file(vm_id, local_path, win_file)
 
     ps_doc_lit = win_file.replace("'", "''")
-    ps_exe_lit = f"{OFFICE_ROOT}\\{exe_name}".replace("'", "''")
-    com_prog = {"WINWORD": "Word.Application", "EXCEL": "Excel.Application", "POWERPNT": "PowerPoint.Application"}[proc_name]
-    com_open = {
-        "WINWORD": "$d = $app.Documents.Open($doc); $d.Activate(); $app.Visible = $true; $app.Activate()",
-        "EXCEL": "$wb = $app.Workbooks.Open($doc); $wb.Activate(); $app.Visible = $true",
-        "POWERPNT": "$pr = $app.Presentations.Open($doc); $app.Visible = -1; $app.Activate()",
-    }[proc_name]
-    launcher_ps = (
-        f"$exe = '{ps_exe_lit}'\r\n"
-        f"$doc = '{ps_doc_lit}'\r\n"
-        "try {\r\n"
-        f"    $app = [Runtime.InteropServices.Marshal]::GetActiveObject('{com_prog}')\r\n"
-        f"    {com_open}\r\n"
-        "} catch {\r\n"
-        '    Start-Process -FilePath $exe -ArgumentList (\'"\' + $doc + \'"\')\r\n'
-        "}\r\n"
-    )
+    ps_exe_lit = exe_path.replace("'", "''")
+    com_map = {
+        "WINWORD": ("Word.Application", "$d = $app.Documents.Open($doc); $d.Activate(); $app.Visible = $true; $app.Activate()"),
+        "EXCEL": ("Excel.Application", "$wb = $app.Workbooks.Open($doc); $wb.Activate(); $app.Visible = $true"),
+        "POWERPNT": ("PowerPoint.Application", "$pr = $app.Presentations.Open($doc); $app.Visible = -1; $app.Activate()"),
+    }
+    if proc_name in com_map:
+        com_prog, com_open = com_map[proc_name]
+        launcher_ps = (
+            f"$exe = '{ps_exe_lit}'\r\n"
+            f"$doc = '{ps_doc_lit}'\r\n"
+            "try {\r\n"
+            f"    $app = [Runtime.InteropServices.Marshal]::GetActiveObject('{com_prog}')\r\n"
+            f"    {com_open}\r\n"
+            "} catch {\r\n"
+            '    Start-Process -FilePath $exe -ArgumentList (\'"\' + $doc + \'"\')\r\n'
+            "}\r\n"
+        )
+    else:
+        launcher_ps = (
+            f"$exe = '{ps_exe_lit}'\r\n"
+            f"$doc = '{ps_doc_lit}'\r\n"
+            'Start-Process -FilePath $exe -ArgumentList (\'"\' + $doc + \'"\')\r\n'
+        )
     win_launcher = rf"{win_dir}\launch.ps1"
     push_bytes(vm_id, b"\xef\xbb\xbf" + launcher_ps.encode("utf-8"), win_launcher)
 
@@ -238,7 +248,7 @@ def open_in_utm(vm_id: str, win_user: str, file_arg: str) -> None:
         f'schtasks /run /tn "{task_name}" | Out-Null',
     )
     subprocess.run(["open", "-a", "UTM"], check=False)
-    log(f"Launched {exe_name} for {local_path} -> {win_file}")
+    log(f"Launched {proc_name} for {local_path} -> {win_file}")
 
     subprocess.run(["pkill", "-f", f"utm-office-open --watch {local_path} "], check=False)
     subprocess.Popen(
