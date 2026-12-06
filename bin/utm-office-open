@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Open macOS Office files (.docx/.xlsx/.pptx) directly in UTM Windows 11 Office
+and automatically sync edits back to the original macOS file on Ctrl+S."""
+
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+from pathlib import Path
+
+CONFIG_PATH = Path.home() / ".config" / "word4mac" / "config.json"
+UTMCTL = "/Applications/UTM.app/Contents/MacOS/utmctl"
+OFFICE_ROOT = r"C:\Program Files\Microsoft Office\root\Office16"
+LOG_FILE = Path.home() / "Library" / "Logs" / "word4mac.log"
+
+EXT_MAP = {
+    ".doc": ("WINWORD.EXE", "WINWORD"),
+    ".docx": ("WINWORD.EXE", "WINWORD"),
+    ".docm": ("WINWORD.EXE", "WINWORD"),
+    ".rtf": ("WINWORD.EXE", "WINWORD"),
+    ".xls": ("EXCEL.EXE", "EXCEL"),
+    ".xlsx": ("EXCEL.EXE", "EXCEL"),
+    ".xlsm": ("EXCEL.EXE", "EXCEL"),
+    ".xlsb": ("EXCEL.EXE", "EXCEL"),
+    ".ppt": ("POWERPNT.EXE", "POWERPNT"),
+    ".pptx": ("POWERPNT.EXE", "POWERPNT"),
+    ".pptm": ("POWERPNT.EXE", "POWERPNT"),
+}
+
+
+def load_config() -> tuple[str, str]:
+    vm_id = os.environ.get("WORD4MAC_VM_ID", "").strip()
+    win_user = os.environ.get("WORD4MAC_WIN_USER", "").strip()
+    if CONFIG_PATH.is_file():
+        try:
+            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            vm_id = vm_id or str(data.get("vm_id", "")).strip()
+            win_user = win_user or str(data.get("win_user", "")).strip()
+        except Exception:
+            pass
+    if not vm_id:
+        raise RuntimeError(f"VM ID not configured. Set WORD4MAC_VM_ID or write {CONFIG_PATH}")
+    return vm_id, (win_user or "Master")
+
+
+def log(msg: str) -> None:
+    try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with LOG_FILE.open("a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+    except Exception:
+        pass
+
+
+def utm_exec(vm_id: str, ps_script: str, timeout: int = 30) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [UTMCTL, "exec", "--hide", vm_id, "--cmd", "powershell.exe", "-NoProfile", "-Command", ps_script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+
+
+def ensure_vm_ready(vm_id: str) -> None:
+    st = subprocess.run(
+        [UTMCTL, "status", "--hide", vm_id],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    ).stdout.strip()
+    if st != "started":
+        log(f"VM status={st}, starting VM...")
+        subprocess.run([UTMCTL, "start", vm_id], check=False)
+    for _ in range(45):
+        r = subprocess.run(
+            [UTMCTL, "ip-address", "--hide", vm_id],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if r.returncode == 0 and any(ch.isdigit() for ch in r.stdout):
+            return
+        time.sleep(2)
+    raise RuntimeError("Timed out waiting for UTM VM guest agent")
+
+
+def push_file(vm_id: str, local_path: Path, win_path: str) -> None:
+    with local_path.open("rb") as f:
+        r = subprocess.run([UTMCTL, "file", "push", "--hide", vm_id, win_path], stdin=f, capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"utmctl file push failed: {r.stderr.decode(errors='ignore')}")
+
+
+def push_bytes(vm_id: str, data: bytes, win_path: str) -> None:
+    r = subprocess.run([UTMCTL, "file", "push", "--hide", vm_id, win_path], input=data, capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"utmctl file push bytes failed: {r.stderr.decode(errors='ignore')}")
+
+
+def pull_file_atomic(vm_id: str, win_path: str, local_path: Path) -> bool:
+    r = subprocess.run([UTMCTL, "file", "pull", "--hide", vm_id, win_path], capture_output=True)
+    if r.returncode != 0 or len(r.stdout) == 0:
+        return False
+    fd, tmp_name = tempfile.mkstemp(dir=str(local_path.parent), prefix=".utm_sync_")
+    try:
+        with os.fdopen(fd, "wb") as tmpf:
+            tmpf.write(r.stdout)
+        os.replace(tmp_name, local_path)
+        return True
+    except Exception as e:
+        log(f"Atomic pull failed for {local_path}: {e}")
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        return False
+
+
+def get_guest_file_stat(vm_id: str, win_path: str, proc_name: str) -> tuple[int, int, bool]:
+    """Return (mtime_ticks, length, proc_running)."""
+    b64 = base64.b64encode(win_path.encode("utf-8")).decode("ascii")
+    ps = (
+        f"$wp = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}'));"
+        "$f = Get-Item -LiteralPath $wp -ErrorAction SilentlyContinue;"
+        f"$p = (Get-Process -Name '{proc_name}' -ErrorAction SilentlyContinue).Count;"
+        "if ($f) { Write-Output \"$($f.LastWriteTimeUtc.Ticks)|$($f.Length)|$p\" } else { Write-Output \"0|0|$p\" }"
+    )
+    r = utm_exec(vm_id, ps, timeout=15)
+    out = r.stdout.strip().splitlines()
+    if not out:
+        return (0, 0, False)
+    parts = out[-1].split("|")
+    if len(parts) != 3:
+        return (0, 0, False)
+    return (int(parts[0]), int(parts[1]), int(parts[2]) > 0)
+
+
+def watch_and_sync(vm_id: str, local_path: Path, win_path: str, proc_name: str) -> None:
+    log(f"Watcher started: {local_path} <-> {win_path} ({proc_name})")
+    last_ticks, last_len, _ = get_guest_file_stat(vm_id, win_path, proc_name)
+    idle_after_close = 0
+    for _ in range(8):
+        _, _, running = get_guest_file_stat(vm_id, win_path, proc_name)
+        if running:
+            break
+        time.sleep(2)
+
+    while True:
+        time.sleep(5)
+        try:
+            st = subprocess.run(
+                [UTMCTL, "status", "--hide", vm_id],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            ).stdout.strip()
+            if st != "started":
+                log(f"VM not running ({st}); watcher exiting for {local_path}")
+                break
+            ticks, length, running = get_guest_file_stat(vm_id, win_path, proc_name)
+        except Exception as e:
+            log(f"Watcher poll error: {e}")
+            break
+        if ticks > 0 and (ticks != last_ticks or length != last_len):
+            time.sleep(0.6)
+            if pull_file_atomic(vm_id, win_path, local_path):
+                log(f"Synced back to macOS: {local_path} ({length} bytes)")
+                last_ticks, last_len = ticks, length
+        if not running:
+            idle_after_close += 1
+            if idle_after_close >= 2:
+                log(f"Process {proc_name} closed; watcher exiting for {local_path}")
+                break
+        else:
+            idle_after_close = 0
+
+
+def open_in_utm(vm_id: str, win_user: str, file_arg: str) -> None:
+    local_path = Path(file_arg).resolve()
+    if not local_path.is_file():
+        log(f"Not a file: {local_path}")
+        return
+    if local_path.name.startswith("~$"):
+        log(f"Ignoring Office temp lock file: {local_path.name}")
+        return
+    ext = local_path.suffix.lower()
+    if ext not in EXT_MAP:
+        log(f"Unsupported extension: {ext}")
+        return
+    exe_name, proc_name = EXT_MAP[ext]
+    ensure_vm_ready(vm_id)
+
+    short_hash = hashlib.sha256(str(local_path).encode("utf-8")).hexdigest()[:10]
+    nfc_name = unicodedata.normalize("NFC", local_path.name)
+    win_dir = rf"C:\Users\{win_user}\Documents\MacBridge\{short_hash}"
+    win_file = rf"{win_dir}\{nfc_name}"
+
+    utm_exec(vm_id, f"New-Item -ItemType Directory -Force -Path '{win_dir}' | Out-Null")
+    push_file(vm_id, local_path, win_file)
+
+    ps_doc_lit = win_file.replace("'", "''")
+    ps_exe_lit = f"{OFFICE_ROOT}\\{exe_name}".replace("'", "''")
+    com_prog = {"WINWORD": "Word.Application", "EXCEL": "Excel.Application", "POWERPNT": "PowerPoint.Application"}[proc_name]
+    com_open = {
+        "WINWORD": "$d = $app.Documents.Open($doc); $d.Activate(); $app.Visible = $true; $app.Activate()",
+        "EXCEL": "$wb = $app.Workbooks.Open($doc); $wb.Activate(); $app.Visible = $true",
+        "POWERPNT": "$pr = $app.Presentations.Open($doc); $app.Visible = -1; $app.Activate()",
+    }[proc_name]
+    launcher_ps = (
+        f"$exe = '{ps_exe_lit}'\r\n"
+        f"$doc = '{ps_doc_lit}'\r\n"
+        "try {\r\n"
+        f"    $app = [Runtime.InteropServices.Marshal]::GetActiveObject('{com_prog}')\r\n"
+        f"    {com_open}\r\n"
+        "} catch {\r\n"
+        '    Start-Process -FilePath $exe -ArgumentList (\'"\' + $doc + \'"\')\r\n'
+        "}\r\n"
+    )
+    win_launcher = rf"{win_dir}\launch.ps1"
+    push_bytes(vm_id, b"\xef\xbb\xbf" + launcher_ps.encode("utf-8"), win_launcher)
+
+    task_name = f"UTMOfficeOpen_{short_hash}"
+    utm_exec(
+        vm_id,
+        f'schtasks /create /tn "{task_name}" '
+        f'/tr "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File {win_launcher}" '
+        f'/sc ONCE /st 00:00 /ru "{win_user}" /it /f | Out-Null; '
+        f'schtasks /run /tn "{task_name}" | Out-Null',
+    )
+    subprocess.run(["open", "-a", "UTM"], check=False)
+    log(f"Launched {exe_name} for {local_path} -> {win_file}")
+
+    subprocess.run(["pkill", "-f", f"utm-office-open --watch {local_path} "], check=False)
+    subprocess.Popen(
+        [sys.executable, __file__, "--watch", str(local_path), win_file, proc_name],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def main() -> None:
+    vm_id, win_user = load_config()
+    if len(sys.argv) >= 5 and sys.argv[1] == "--watch":
+        watch_and_sync(vm_id, Path(sys.argv[2]), sys.argv[3], sys.argv[4])
+        return
+    for arg in sys.argv[1:]:
+        try:
+            open_in_utm(vm_id, win_user, arg)
+        except Exception as e:
+            log(f"Error opening {arg}: {e}")
+
+
+if __name__ == "__main__":
+    main()

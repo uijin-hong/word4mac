@@ -1,0 +1,12 @@
+<Configuration>
+  <!-- Microsoft Office Home & Business 2016 compatible last build: Version 2508 (ARM64X, Korean) -->
+  <Add OfficeClientEdition="64" Channel="SemiAnnual" Version="16.0.19127.20752">
+    <Product ID="HomeBusinessRetail">
+      <Language ID="ko-kr" />
+    </Product>
+  </Add>
+  <Updates Enabled="FALSE" />
+  <Display Level="None" AcceptEULA="TRUE" />
+  <Property Name="AUTOACTIVATE" Value="1" />
+  <Property Name="FORCEAPPSHUTDOWN" Value="TRUE" />
+</Configuration>
