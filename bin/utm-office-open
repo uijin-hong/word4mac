@@ -81,7 +81,6 @@ AUTOMATION_ERROR_MARKERS = (
     "erraeeventnotpermitted",
     "erraeprivilegeerror",
     "-1743",
-    "-10004",
     "apple event",
     "appleevent",
 )
@@ -89,6 +88,8 @@ AUTOMATION_ERROR_MARKERS = (
 
 def is_automation_permission_error(stderr: str) -> bool:
     low = (stderr or "").lower()
+    if "qemu guest agent" in low:
+        return False
     return any(marker in low for marker in AUTOMATION_ERROR_MARKERS)
 
 
