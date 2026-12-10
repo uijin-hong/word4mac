@@ -22,6 +22,8 @@
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>UTM Office needs permission to control UTM in order to open and sync documents in your Windows VM.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

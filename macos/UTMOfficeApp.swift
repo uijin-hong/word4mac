@@ -2,20 +2,39 @@ import Cocoa
 
 class AppDelegate: NSObject, NSApplicationDelegate {
     private var handledFiles = false
+    private var activeTasks = 0
 
     func application(_ application: NSApplication, open urls: [URL]) {
         handledFiles = true
         let paths = urls.filter { $0.isFileURL }.map { $0.path }
-        if !paths.isEmpty {
-            let helper = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".local/bin/utm-office-open").path
-            let task = Process()
-            task.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            task.arguments = [helper] + paths
-            try? task.run()
+        guard !paths.isEmpty else {
+            if activeTasks == 0 {
+                NSApp.terminate(nil)
+            }
+            return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            NSApp.terminate(nil)
+
+        let helper = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".local/bin/utm-office-open").path
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        task.arguments = [helper] + paths
+        activeTasks += 1
+        task.terminationHandler = { _ in
+            DispatchQueue.main.async {
+                self.activeTasks -= 1
+                if self.activeTasks <= 0 {
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+        do {
+            try task.run()
+        } catch {
+            activeTasks -= 1
+            if activeTasks <= 0 {
+                NSApp.terminate(nil)
+            }
         }
     }
 

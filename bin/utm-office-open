@@ -71,17 +71,73 @@ def utm_exec(vm_id: str, ps_script: str, timeout: int = 30) -> subprocess.Comple
     )
 
 
+class AutomationPermissionError(RuntimeError):
+    """Raised when macOS TCC blocks AppleEvents from UTM Office to UTM."""
+
+
+AUTOMATION_ERROR_MARKERS = (
+    "not authorized to send apple events",
+    "not permitted to send",
+    "erraeeventnotpermitted",
+    "erraeprivilegeerror",
+    "-1743",
+    "-10004",
+    "apple event",
+    "appleevent",
+)
+
+
+def is_automation_permission_error(stderr: str) -> bool:
+    low = (stderr or "").lower()
+    return any(marker in low for marker in AUTOMATION_ERROR_MARKERS)
+
+
+def check_utmctl_error(r: subprocess.CompletedProcess, action: str) -> None:
+    if r.returncode == 0:
+        return
+    stderr = (r.stderr or "").strip()
+    if is_automation_permission_error(stderr):
+        raise AutomationPermissionError(
+            f"macOS Automation permission denied while running 'utmctl {action}' ({stderr}). "
+            "Allow 'UTM Office' -> 'UTM' in System Settings > Privacy & Security > Automation, then try again."
+        )
+    raise RuntimeError(f"utmctl {action} failed (exit {r.returncode}): {stderr or r.stdout.strip()}")
+
+
+def notify_error(title: str, message: str) -> None:
+    try:
+        esc_title = title.replace("\\", "\\\\").replace('"', '\\"')
+        esc_msg = message.replace("\\", "\\\\").replace('"', '\\"')
+        subprocess.run(
+            ["osascript", "-e", f'display notification "{esc_msg}" with title "{esc_title}"'],
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+    except Exception:
+        pass
+
+
 def ensure_vm_ready(vm_id: str) -> None:
-    st = subprocess.run(
+    r_status = subprocess.run(
         [UTMCTL, "status", "--hide", vm_id],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
-    ).stdout.strip()
+    )
+    check_utmctl_error(r_status, "status")
+    st = r_status.stdout.strip()
     if st != "started":
         log(f"VM status={st}, starting VM...")
-        subprocess.run([UTMCTL, "start", vm_id], check=False)
+        r_start = subprocess.run(
+            [UTMCTL, "start", vm_id],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        check_utmctl_error(r_start, "start")
     for _ in range(45):
         r = subprocess.run(
             [UTMCTL, "ip-address", "--hide", vm_id],
@@ -92,6 +148,8 @@ def ensure_vm_ready(vm_id: str) -> None:
         )
         if r.returncode == 0 and any(ch.isdigit() for ch in r.stdout):
             return
+        if r.returncode != 0 and is_automation_permission_error(r.stderr):
+            check_utmctl_error(r, "ip-address")
         time.sleep(2)
     raise RuntimeError("Timed out waiting for UTM VM guest agent")
 
@@ -268,8 +326,15 @@ def main() -> None:
     for arg in sys.argv[1:]:
         try:
             open_in_utm(vm_id, win_user, arg)
+        except AutomationPermissionError as e:
+            log(f"Permission error opening {arg}: {e}")
+            notify_error(
+                "UTM Office: Automation Permission Required",
+                "Allow 'UTM Office' -> 'UTM' in System Settings > Privacy & Security > Automation.",
+            )
         except Exception as e:
             log(f"Error opening {arg}: {e}")
+            notify_error("UTM Office: Failed to Open File", str(e))
 
 
 if __name__ == "__main__":
